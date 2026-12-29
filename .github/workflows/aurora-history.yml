@@ -2,11 +2,14 @@
 # NOAA solo publica el pronóstico más reciente, así que se va guardando cada
 # foto nueva en aurora-history.json y se descartan las de más de ~1 h.
 #
-# Por qué un bucle y no un cron cada 5 min: los cron de GitHub se retrasan o se
-# saltan (el primero tardó más de 10 min en arrancar). Aquí cada corrida se
-# queda ~55 min revisando NOAA cada 2 min, y al terminar se relanza sola. El
-# cron cada hora solo sirve de respaldo si la cadena se corta. La cola de
-# concurrencia evita que corran dos a la vez.
+# Cómo se repite: cada corrida toma UNA foto en segundos y lanza la siguiente.
+# La pausa la pone el temporizador (wait timer, 4 min) del entorno
+# `aurora-history` (Settings → Environments): mientras espera no ocupa ninguna
+# máquina ni gasta minutos. Si el temporizador falta, la propia corrida espera lo
+# que reste, para no entrar en un bucle rápido (funciona, pero gasta más).
+# Antes cada corrida ocupaba un runner ~55 min, casi 24/7 (~43,000 min al mes).
+# El cron cada hora solo es respaldo si la cadena se corta: los cron de GitHub se
+# retrasan o se saltan. La cola de concurrencia evita que corran dos a la vez.
 #
 # El archivo vive en la rama `aurora-history`, que siempre tiene UN solo commit
 # (se reemplaza con force push). Así el repo no crece con cada foto y no hace
@@ -28,19 +31,33 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  LOOP_MINUTES: 55
-  POLL_SECONDS: 120
+  MIN_GAP_SECONDS: 240
 
 jobs:
   collect:
-    runs-on: ubuntu-latest
-    timeout-minutes: 70
+    # Máquina de 1 núcleo: basta para bajar un JSON y cuesta un tercio.
+    runs-on: ubuntu-slim
+    environment: aurora-history
+    timeout-minutes: 10
     steps:
+      - name: Esperar solo si el temporizador del entorno no lo hizo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CREATED=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at || true)
+          AGE=0
+          [ -z "$CREATED" ] || AGE=$(( $(date +%s) - $(date -d "$CREATED" +%s) ))
+          REST=$(( MIN_GAP_SECONDS - AGE ))
+          echo "La corrida se creó hace ${AGE} s."
+          if [ "$REST" -gt 0 ]; then
+            echo "::warning::El entorno aurora-history no tiene temporizador de 4 min; se esperan ${REST} s ocupando la máquina."
+            sleep "$REST"
+          fi
       - name: Checkout (solo el script)
         uses: actions/checkout@v6
         with:
           sparse-checkout: scripts
-      - name: Revisar NOAA durante ~55 min y publicar cada foto nueva
+      - name: Revisar NOAA y publicar la foto si es nueva
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -60,23 +77,16 @@ jobs:
           printf '%s\n' "Fotos de OVATION de la última hora para la animación del sitio." \
             "Las genera el workflow Collect aurora history; esta rama se reemplaza en cada foto nueva." > README.md
 
-          END=$(( $(date +%s) + LOOP_MINUTES * 60 ))
-          while :; do
-            BEFORE=$(sha1sum aurora-history.json 2>/dev/null || true)
-            PREVIOUS_PATH=aurora-history.json OUT_PATH=aurora-history.json \
-              python3 "$GITHUB_WORKSPACE/scripts/ovation_history.py" || true
-            AFTER=$(sha1sum aurora-history.json 2>/dev/null || true)
-            if [ -f aurora-history.json ] && [ "$BEFORE" != "$AFTER" ]; then
-              # Siempre un único commit: se rehace desde cero y se reemplaza la rama.
-              git checkout -q --orphan tmp 2>/dev/null || true
-              git add aurora-history.json README.md
-              git commit -q -m "Historial OVATION $(date -u +%Y-%m-%dT%H:%MZ)"
-              git branch -M aurora-history
-              for i in 1 2 3; do git push -q --force "$REMOTE" aurora-history && break; sleep 10; done
-            fi
-            [ $(( $(date +%s) + POLL_SECONDS )) -lt "$END" ] || break
-            sleep "$POLL_SECONDS"
-          done
+          BEFORE=$(sha1sum aurora-history.json 2>/dev/null || true)
+          PREVIOUS_PATH=aurora-history.json OUT_PATH=aurora-history.json \
+            python3 "$GITHUB_WORKSPACE/scripts/ovation_history.py" || true
+          AFTER=$(sha1sum aurora-history.json 2>/dev/null || true)
+          if [ -f aurora-history.json ] && [ "$BEFORE" != "$AFTER" ]; then
+            # Siempre un único commit: se rehace desde cero y se reemplaza la rama.
+            git add aurora-history.json README.md
+            git commit -q -m "Historial OVATION $(date -u +%Y-%m-%dT%H:%MZ)"
+            for i in 1 2 3; do git push -q --force "$REMOTE" aurora-history && break; sleep 10; done
+          fi
       - name: Relanzar la siguiente corrida
         # No se relanza si alguien canceló la corrida a mano (así se puede detener la cadena).
         if: success() || failure()

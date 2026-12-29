@@ -350,6 +350,10 @@ Documentar de forma continua:
   - **Motivo:** NOAA solo publica la foto más reciente de OVATION. Guardar fotos en `main` haría crecer el repo como `data/history/` (~1 MB por foto sin comprimir), y redesplegar Pages cada 5 min serían ~288 despliegues al día.
   - **Impacto:** Workflow `Collect aurora history` cada 5 min; el sitio lee el JSON (~5 KB gzip por foto con datos reales, ~65 KB la hora completa) desde raw.githubusercontent.com solo al abrir el reproductor.
 
+- **2026-12-29** — `Collect aurora history` pasa de un bucle de ~55 min a corridas cortas encadenadas con el temporizador del entorno `aurora-history`.
+  - **Motivo:** El bucle ocupaba un runner casi 24/7 (~41,800 min del 1 al 29 de diciembre, ~$251 brutos), casi todo en espera.
+  - **Impacto:** Una foto cada ~5 min en `ubuntu-slim`. Requiere un wait timer de 4 min en Settings → Environments → `aurora-history`; sin él la corrida espera por su cuenta y gasta más.
+
 ## 5) Registro de cambios realizados
 > Qué se tocó y por qué.
 
